@@ -75,7 +75,9 @@ returns an empty table, which is the right failure — loud, not wrong. Check
 
 ## Testing
 
-No framework. Run the CLI against production:
+`node --test` runs the offline suite in `test/` (match-shape checks and the
+Stop hook against a local stand-in server). For the rest, run the CLI against
+production:
 
 ```bash
 node scripts/aura.mjs match --kind vc
