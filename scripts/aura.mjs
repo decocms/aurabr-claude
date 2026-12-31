@@ -47,11 +47,73 @@ const api = async (path, init) => {
   return body;
 };
 
-export const fetchMatch = ({ kind, exclude } = {}) => {
+export const fetchMatch = async ({ kind, exclude } = {}) => {
   const q = new URLSearchParams();
   if (kind && kind !== "startup") q.set("kind", kind);
   if (exclude?.length) q.set("exclude", exclude.join(","));
-  return api(`/api/match${q.size ? `?${q}` : ""}`);
+  const m = cleanMatch(await api(`/api/match${q.size ? `?${q}` : ""}`));
+  if (!m) throw new Error("resposta inesperada de /api/match");
+  return m;
+};
+
+// ── match shape ────────────────────────────────────────────────────────────
+//
+// Match fields end up in a terminal, in a shell command line and in the text
+// the Stop hook hands to Claude. Keep only the shape docs/api.md describes:
+// ids are short slugs, text is one plain line, URLs are what they claim to be.
+
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+export const isId = (v) => typeof v === "string" && ID.test(v);
+
+const text = (v, max) => {
+  if (typeof v !== "string") return "";
+  const s = v
+    .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ")   // control/format chars, ANSI, newlines
+    .replace(/[`"<>$\\]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return s.length > max ? s.slice(0, max - 1) + "…" : s;
+};
+
+const webUrl = (v) => {
+  if (typeof v !== "string") return "";
+  try {
+    const u = new URL(v);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+    if (u.username || u.password) return "";
+    return /^[\x21-\x7e]+$/.test(u.href) && !/[`"<>$\\']/.test(u.href) ? u.href : "";
+  } catch { return ""; }
+};
+
+const sitePath = (v) =>
+  typeof v === "string" && /^\/[A-Za-z0-9._\/-]{1,200}$/.test(v) && !v.includes("..") && !v.startsWith("//")
+    ? v : "";
+
+const count = (v) => (Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+
+const cleanSide = (s) => {
+  if (!s || typeof s !== "object" || !isId(s.id)) return null;
+  const name = text(s.name, 60);
+  if (!name) return null;
+  return {
+    id: s.id,
+    name,
+    tagline: text(s.tagline, 120),
+    websiteUrl: webUrl(s.websiteUrl),
+    logoUrl: sitePath(s.logoUrl),
+    stage: typeof s.stage === "string" && s.stage in STAGES ? s.stage : null,
+    aura: count(s.aura),
+    matches: count(s.matches),
+    wins: count(s.wins),
+  };
+};
+
+/** Validate an /api/match payload; null when it does not have the documented shape. */
+export const cleanMatch = (m) => {
+  if (!m || typeof m !== "object") return null;
+  const left = cleanSide(m.left), right = cleanSide(m.right);
+  if (!left || !right || left.id === right.id) return null;
+  return { left, right, totalVotes: count(m.totalVotes) };
 };
 
 // ── render ─────────────────────────────────────────────────────────────────
@@ -201,6 +263,7 @@ const main = async () => {
   }
 
   if (cmd === "vote") {
+    if (!isId(argv[0]) || !isId(argv[1])) throw new Error("ids inválidos — use os ids do bloco JSON do duelo");
     const r = await vote(argv[0], argv[1]);
     if (r.ok) {
       const how = r.via === "browser" ? " (via Chrome local)" : "";
